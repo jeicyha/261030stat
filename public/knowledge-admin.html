@@ -1111,10 +1111,13 @@ async function makeOneCard(st, c, i, n, onStep) {
 
 async function drawAll(editorSettings) {
     if (makeBusy) return;
-    const st = { ...editorSettings, refs: $('m-ref-use').checked ? styleRefs.map((r) => ({ ...r })) : [] };
+    // 형식·제목은 문구를 쓸 때 정한 값을 쓰고, 스타일은 지금 화면에서 고른 값을 쓴다 (문구를 쓴 뒤 스타일만 바꿔도 반영되게)
+    const now = makeSettings();
+    const st = { ...editorSettings, styleKo: now.styleKo, styleEn: now.styleEn, styleExtra: now.styleExtra,
+        refs: $('m-ref-use').checked ? styleRefs.map((r) => ({ ...r })) : [] };
     const cards = makeCards.map((c) => ({ ...c }));
     if (cards.some((c) => !c.heading)) return setMakeMsg('제목이 빈 장이 있습니다.', 'err');
-    if (!confirm(`${cards.length}장을 만듭니다. 장마다 그림 생성과 글자 확인으로 Gemini를 2~4번 부릅니다. 계속할까요?`)) return;
+    if (!confirm(`${cards.length}장을 만듭니다 (${st.fmt.label} · ${st.styleKo}${st.refs.length ? ` · 참고 스타일 ${st.refs.length}장` : ''}). 장마다 그림 생성과 글자 확인으로 Gemini를 2~4번 부릅니다. 계속할까요?`)) return;
     setMakeBusy(true);
     $('m-results').replaceChildren();
     const results = [];
