@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import GeminiSettings from "../components/GeminiSettings";
 import PageHeader from "../components/PageHeader";
 import { useAuth } from "../context/AuthContext";
 import { usePageMeta } from "../hooks/usePageMeta";
@@ -20,6 +21,7 @@ export default function Admin() {
   return (
     <>
       <PageHeader title="관리" subtitle="교수 전용 영역 (준비 중)" />
+      <GeminiSettings />
       <p className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-slate-500 dark:border-slate-600 dark:text-slate-400">
         Firebase 연동 후 이곳에서 소식·공지·자료를 직접 수정할 수 있게 됩니다.
       </p>
