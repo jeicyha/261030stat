@@ -69,6 +69,12 @@
     .mk-result { border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-size: .85rem; }
     .mk-result img { width: 100%; border-radius: 6px; display: block; margin-bottom: 6px; }
     .mk-result p { margin: 4px 0; }
+    .mk-refs { background: var(--bg); border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
+    .mk-refs h3 { margin: 0 0 4px; }
+    .mk-refs-list { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .mk-ref { width: 130px; font-size: .78rem; }
+    .mk-ref img { width: 100%; border-radius: 6px; border: 1px solid var(--border); display: block; margin-bottom: 4px; }
+    .mk-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
 </style>
 </head>
 <body>
@@ -137,12 +143,23 @@
                     <label>형식<select id="m-format"><option value="cardnews">카드뉴스 (정사각형 1:1)</option><option value="slides">수업 슬라이드 (가로 16:9)</option></select></label>
                     <label>스타일<select id="m-style"></select></label>
                 </div>
+                <div class="mk-refs">
+                    <h3>참고 스타일 <span id="m-ref-count" class="msg"></span></h3>
+                    <p class="msg">새 그림이 참고 이미지의 <b>색과 배치만</b> 따라 합니다. 참고 이미지의 글자·내용은 가져오지 않습니다.
+                        만든 그림에서 [참고 스타일로 등록]을 누르거나 내 이미지 파일을 고르세요. (최대 3장, 이 브라우저에만 저장)</p>
+                    <div class="mk-actions" style="margin-top:6px">
+                        <label class="msg"><input type="checkbox" id="m-ref-use" checked> 다음 이미지에 참고 스타일 적용</label>
+                        <label class="msg">내 이미지 파일 고르기 <input type="file" id="m-ref-file" accept="image/png,image/jpeg,image/webp" multiple></label>
+                    </div>
+                    <div id="m-ref-list" class="mk-refs-list"></div>
+                </div>
                 <div class="form" style="margin:8px 0 0">
                     <input id="m-title" placeholder="제목 (첫 장에 그대로 들어갑니다)" maxlength="40">
                     <input id="m-style-extra" placeholder="스타일 추가 요청 (선택, 예: 남색·보라 계열, 큰 글씨)" maxlength="120">
                     <div><button id="m-copy" class="primary">이미지 생성</button> <span id="m-msg" class="msg" role="status"></span></div>
                 </div>
                 <div id="m-editor"></div>
+                <div id="m-results-actions" class="mk-actions"></div>
                 <div id="m-results" class="mk-results"></div>
             </details>
             <details class="card">
@@ -457,7 +474,7 @@ async function loadOutput() {
             el('p', { text: `${d.type || ''} · 근거: ${(d.sourceIds || []).join(', ') || '없음'} · ${fmtDate(d.updatedAt || d.createdAt)}`, cls: 'msg' }),
             ...(review ? [el('p', { text: review, cls: 'msg' })] : []),
             ...buttons, ' ', await publishButton(s.id, d, published), ' ', del,
-            ...(d.meta?.imageCount ? [' ', imagePartsButton(s.id)] : []), body
+            ...(d.meta?.imageCount ? [' ', imagePartsButton(s.id, d.title || s.id)] : []), body
         ]));
     }
 }
@@ -1019,8 +1036,17 @@ function imagePrompt(st, c, i, n) {
 }
 
 async function generateImage(st, prompt) {
+    const refs = st.refs || [];
+    const refParts = refs.map((r) => ({ inlineData: { mimeType: 'image/jpeg', data: r.dataUrl.split(',')[1] } }));
+    const refText = refs.length ? [
+        `STYLE REFERENCES: The ${refs.length} image(s) attached before this text are style references ONLY.`,
+        '- Follow only their color palette, background treatment, layout/composition, and the position, size and weight of the text blocks.',
+        '- Do NOT copy anything else from them: no text, letters, words, numbers, logos, people, characters, objects, icons, charts or subject matter.',
+        '- Every piece of content and every character in the new image must come only from the instructions below.',
+        ''
+    ].join('\n') : '';
     const body = (withAspect) => ({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        contents: [{ role: 'user', parts: [...refParts, { text: refText + prompt }] }],
         generationConfig: { responseModalities: ['TEXT', 'IMAGE'], ...(withAspect ? { imageConfig: { aspectRatio: st.fmt.aspect } } : {}) }
     });
     let cand;
@@ -1048,9 +1074,9 @@ async function readImageText(img) {
     return partsText(cand);
 }
 
-async function compressImage(img, maxSide = 1280) {
+async function compressImage(src, maxSide = 1280, maxLen = 900000) {
     const im = new Image();
-    im.src = `data:${img.mime};base64,${img.data}`;
+    im.src = src;
     await im.decode();
     const k = Math.min(1, maxSide / Math.max(im.naturalWidth, im.naturalHeight));
     const cv = document.createElement('canvas');
@@ -1061,8 +1087,8 @@ async function compressImage(img, maxSide = 1280) {
     ctx.fillRect(0, 0, cv.width, cv.height);
     ctx.drawImage(im, 0, 0, cv.width, cv.height);
     let q = 0.88, out = cv.toDataURL('image/jpeg', q);
-    while (out.length > 900000 && q > 0.45) { q -= 0.1; out = cv.toDataURL('image/jpeg', q); }
-    if (out.length > 900000) throw new Error('그림 파일이 너무 커서 저장할 수 없습니다.');
+    while (out.length > maxLen && q > 0.45) { q -= 0.1; out = cv.toDataURL('image/jpeg', q); }
+    if (out.length > maxLen) throw new Error('그림 파일이 너무 커서 저장할 수 없습니다.');
     return out;
 }
 
@@ -1080,11 +1106,12 @@ async function makeOneCard(st, c, i, n, onStep) {
         last = { img, read, match };
         if (match !== false) break;
     }
-    return { card: { ...c }, dataUrl: await compressImage(last.img), match: last.match, read: last.read };
+    return { card: { ...c }, dataUrl: await compressImage(`data:${last.img.mime};base64,${last.img.data}`), match: last.match, read: last.read };
 }
 
-async function drawAll(st) {
+async function drawAll(editorSettings) {
     if (makeBusy) return;
+    const st = { ...editorSettings, refs: $('m-ref-use').checked ? styleRefs.map((r) => ({ ...r })) : [] };
     const cards = makeCards.map((c) => ({ ...c }));
     if (cards.some((c) => !c.heading)) return setMakeMsg('제목이 빈 장이 있습니다.', 'err');
     if (!confirm(`${cards.length}장을 만듭니다. 장마다 그림 생성과 글자 확인으로 Gemini를 2~4번 부릅니다. 계속할까요?`)) return;
@@ -1114,7 +1141,16 @@ async function drawAll(st) {
 function renderMakeResults() {
     const box = $('m-results');
     box.replaceChildren();
+    $('m-results-actions').replaceChildren();
     if (!makeJob) return;
+    const done = makeJob.results.map((r, i) => r.dataUrl && { index: i + 1, dataUrl: r.dataUrl }).filter(Boolean);
+    if (done.length) {
+        const zip = el('button', { text: `전체 다운로드(ZIP, ${done.length}장)`, cls: 'primary' });
+        zip.disabled = makeBusy;
+        zip.onclick = () => downloadZip(makeJob.settings.title, done);
+        $('m-results-actions').append(zip, el('span', {
+            text: makeJob.settings.refs?.length ? `참고 스타일 ${makeJob.settings.refs.length}장 적용` : '참고 스타일 없이 만듦', cls: 'msg' }));
+    }
     makeJob.results.forEach((r, i) => {
         const kids = [];
         if (r.dataUrl) {
@@ -1131,9 +1167,9 @@ function renderMakeResults() {
         if (r.dataUrl) {
             const a = document.createElement('a');
             a.href = r.dataUrl;
-            a.download = `${makeJob.settings.title}-${i + 1}.jpg`;
+            a.download = `${safeName(makeJob.settings.title)}-${String(i + 1).padStart(2, '0')}.jpg`;
             a.textContent = '내려받기';
-            kids.push(a, ' ');
+            kids.push(a, ' ', refButton(r.dataUrl, `${makeJob.settings.title} ${i + 1}장`), ' ');
         }
         const again = el('button', { text: '이 장 다시 만들기' });
         again.disabled = makeBusy || !makeJob.outputId;
@@ -1167,7 +1203,7 @@ async function saveMakeJob() {
         ].filter(Boolean).join('\n'))
     ].join('\n\n');
     const meta = {
-        format: st.formatKey, style: st.styleKo, imageCount: results.length, textMatch: `${ok}/${results.length}`,
+        format: st.formatKey, style: st.styleKo, styleRefs: (st.refs || []).map((r) => r.label), imageCount: results.length, textMatch: `${ok}/${results.length}`,
         models: { text: GEMINI_MODELS.text, image: GEMINI_MODELS.image }
     };
     const main = { title: st.title, type: `이미지 ${st.fmt.label}`, body: textBody, sourceIds: st.sourceIds, meta };
@@ -1195,30 +1231,154 @@ async function loadImageParts(outputId) {
 async function deleteImageParts(outputId) {
     for (const p of await loadImageParts(outputId)) await deleteDoc(doc(db, 'knowledge_output', p.id));
 }
-function imagePartsButton(outputId) {
+function imagePartsButton(outputId, title) {
     const wrap = el('div', { cls: 'mk-results' });
     const b = el('button', { text: '이미지 보기' });
     b.onclick = async () => {
         if (wrap.childNodes.length) { wrap.replaceChildren(); b.textContent = '이미지 보기'; return; }
         b.disabled = true;
         try {
-            const parts = await loadImageParts(outputId);
+            const parts = (await loadImageParts(outputId)).filter((p) => String(p.dataUrl || '').startsWith('data:image/'));
             if (!parts.length) wrap.appendChild(el('p', { text: '저장된 그림이 없습니다.', cls: 'msg' }));
+            else {
+                const zip = el('button', { text: `전체 다운로드(ZIP, ${parts.length}장)`, cls: 'primary' });
+                zip.onclick = () => downloadZip(title, parts.map((p) => ({ index: p.index, dataUrl: p.dataUrl })));
+                wrap.appendChild(el('div', { cls: 'mk-actions', }, [zip]));
+                wrap.firstChild.style.gridColumn = '1 / -1';
+            }
             parts.forEach((p) => {
                 const img = document.createElement('img');
-                img.src = String(p.dataUrl || '').startsWith('data:image/') ? p.dataUrl : '';
+                img.src = p.dataUrl;
                 img.alt = `${p.index}장: ${p.heading || ''}`;
                 const a = document.createElement('a');
                 a.href = img.src;
-                a.download = `${outputId}-${p.index}.jpg`;
+                a.download = `${safeName(title)}-${String(p.index).padStart(2, '0')}.jpg`;
                 a.textContent = '내려받기';
-                wrap.appendChild(el('div', { cls: 'mk-result' }, [img, el('p', { text: `${p.index}장 · ${p.heading || ''}` }), a]));
+                wrap.appendChild(el('div', { cls: 'mk-result' }, [img, el('p', { text: `${p.index}장 · ${p.heading || ''}` }),
+                    a, ' ', refButton(p.dataUrl, `${title} ${p.index}장`)]));
             });
             b.textContent = '이미지 닫기';
         } catch (e) { alert(`그림을 불러오지 못했습니다: ${e.message}`); }
         finally { b.disabled = false; }
     };
     return el('span', {}, [b, wrap]);
+}
+// ---- 참고 스타일 (최대 3장) ----
+// 이 브라우저의 localStorage에만 저장한다. 그림은 768px JPEG로 줄여 둔다 (저장 공간·전송량 절약).
+// 그림을 만들 때 이미지 모델에게만 보내며, 문구를 쓰는 조교 모델에게는 보내지 않는다 (내용이 섞이지 않게).
+const STYLE_REF_KEY = 'image_style_refs';
+const STYLE_REF_MAX = 3;
+let styleRefs = (() => {
+    try {
+        const v = JSON.parse(localStorage.getItem(STYLE_REF_KEY) || '[]');
+        return Array.isArray(v) ? v.filter((r) => String(r?.dataUrl || '').startsWith('data:image/jpeg')).slice(0, STYLE_REF_MAX) : [];
+    } catch { return []; }
+})();
+function saveStyleRefs() {
+    try { localStorage.setItem(STYLE_REF_KEY, JSON.stringify(styleRefs)); return true; }
+    catch { setMakeMsg('브라우저 저장 공간이 부족해, 참고 스타일은 새로고침 전까지만 기억합니다.', 'err'); return false; }
+}
+function renderStyleRefs() {
+    $('m-ref-count').textContent = `(${styleRefs.length}/${STYLE_REF_MAX})`;
+    const list = $('m-ref-list');
+    list.replaceChildren();
+    if (!styleRefs.length) list.appendChild(el('p', { text: '등록된 참고 스타일이 없습니다.', cls: 'msg' }));
+    styleRefs.forEach((r, i) => {
+        const img = document.createElement('img');
+        img.src = r.dataUrl;
+        img.alt = `참고 스타일 ${i + 1}: ${r.label}`;
+        const del = el('button', { text: '빼기' });
+        del.onclick = () => { styleRefs.splice(i, 1); saveStyleRefs(); renderStyleRefs(); };
+        list.appendChild(el('div', { cls: 'mk-ref' }, [img, el('div', { text: r.label }), del]));
+    });
+    $('m-ref-file').disabled = styleRefs.length >= STYLE_REF_MAX;
+}
+async function addStyleRef(src, label) {
+    if (styleRefs.length >= STYLE_REF_MAX) { alert(`참고 스타일은 최대 ${STYLE_REF_MAX}장입니다. 하나를 뺀 뒤 다시 등록하세요.`); return false; }
+    const dataUrl = await compressImage(src, 768, 400000);
+    styleRefs.push({ label: String(label).slice(0, 60), dataUrl });
+    saveStyleRefs();
+    renderStyleRefs();
+    return true;
+}
+function refButton(dataUrl, label) {
+    const b = el('button', { text: '참고 스타일로 등록' });
+    b.onclick = async () => {
+        b.disabled = true;
+        try { if (await addStyleRef(dataUrl, label)) { b.textContent = '등록됨'; setMakeMsg(`"${label}"을(를) 참고 스타일로 등록했습니다.`, 'ok'); return; } }
+        catch (e) { alert(`등록하지 못했습니다: ${e.message}`); }
+        b.disabled = false;
+    };
+    return b;
+}
+$('m-ref-file').onchange = async (e) => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    for (const f of files) {
+        if (styleRefs.length >= STYLE_REF_MAX) { setMakeMsg(`최대 ${STYLE_REF_MAX}장까지만 등록했습니다.`, 'err'); break; }
+        if (!/^image\/(png|jpeg|webp)$/.test(f.type)) { setMakeMsg(`${f.name}: PNG·JPG·WEBP 파일만 쓸 수 있습니다.`, 'err'); continue; }
+        if (f.size > 20 * 1024 * 1024) { setMakeMsg(`${f.name}: 20MB보다 큰 파일은 쓸 수 없습니다.`, 'err'); continue; }
+        try {
+            const src = await new Promise((ok, fail) => {
+                const r = new FileReader();
+                r.onload = () => ok(r.result);
+                r.onerror = () => fail(new Error('파일을 읽지 못했습니다.'));
+                r.readAsDataURL(f);
+            });
+            await addStyleRef(src, f.name);
+            setMakeMsg(`${f.name}을(를) 참고 스타일로 등록했습니다.`, 'ok');
+        } catch (err) { setMakeMsg(`${f.name}: ${err.message || '그림으로 열 수 없는 파일입니다.'}`, 'err'); }
+    }
+};
+renderStyleRefs();
+
+// ---- 전체 다운로드(ZIP) ----
+// 외부 라이브러리 없이 압축하지 않는(STORE) ZIP을 만든다. JPEG은 이미 압축되어 있어 크기 차이가 거의 없다.
+function safeName(t) { return String(t || '이미지').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().slice(0, 60) || '이미지'; }
+const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+})();
+function crc32(bytes) { let c = 0xFFFFFFFF; for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function dataUrlBytes(u) { const b = atob(u.split(',')[1]); const a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
+function makeZip(files) { // files: [{ name, bytes }]
+    const enc = new TextEncoder(), now = new Date();
+    const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    const chunks = [], central = [];
+    let offset = 0;
+    for (const f of files) {
+        const name = enc.encode(f.name), crc = crc32(f.bytes), size = f.bytes.length;
+        const h = new DataView(new ArrayBuffer(30));
+        [[0, 0x04034b50, 4], [4, 20, 2], [6, 0x0800, 2], [8, 0, 2], [10, time, 2], [12, date, 2], [14, crc, 4], [18, size, 4], [22, size, 4], [26, name.length, 2], [28, 0, 2]]
+            .forEach(([o, v, n]) => n === 4 ? h.setUint32(o, v, true) : h.setUint16(o, v, true));
+        const c = new DataView(new ArrayBuffer(46));
+        [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0x0800, 2], [10, 0, 2], [12, time, 2], [14, date, 2], [16, crc, 4], [20, size, 4], [24, size, 4],
+            [28, name.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2], [36, 0, 2], [38, 0, 4], [42, offset, 4]]
+            .forEach(([o, v, n]) => n === 4 ? c.setUint32(o, v, true) : c.setUint16(o, v, true));
+        chunks.push(h, name, f.bytes);
+        central.push(c, name);
+        offset += 30 + name.length + size;
+    }
+    const cdSize = central.reduce((n, x) => n + x.byteLength, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    [[0, 0x06054b50, 4], [4, 0, 2], [6, 0, 2], [8, files.length, 2], [10, files.length, 2], [12, cdSize, 4], [16, offset, 4], [20, 0, 2]]
+        .forEach(([o, v, n]) => n === 4 ? end.setUint32(o, v, true) : end.setUint16(o, v, true));
+    return new Blob([...chunks, ...central, end], { type: 'application/zip' });
+}
+function downloadZip(title, images) { // images: [{ index, dataUrl }]
+    try {
+        const base = safeName(title);
+        const blob = makeZip(images.map((im) => ({ name: `${base}-${String(im.index).padStart(2, '0')}.jpg`, bytes: dataUrlBytes(im.dataUrl) })));
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `${base}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    } catch (e) { alert(`ZIP을 만들지 못했습니다: ${e.message}`); }
 }
 </script>
 </body>
